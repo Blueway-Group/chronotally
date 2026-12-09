@@ -1,7 +1,7 @@
 # Copyright (c) 2025, Blueway Consulting LLC and Contributors
 # See license.txt
 
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time, timezone
 from unittest.mock import patch
 
 import frappe
@@ -53,7 +53,7 @@ class TestToUtc(FrappeTestCase):
 		"""Naive datetime should be interpreted in server TZ then converted to UTC."""
 		dt = datetime(2025, 6, 15, 12, 0, 0)  # noon
 		result = to_utc(dt, MOCK_TZ)
-		self.assertEqual(result.tzinfo, timezone.utc)
+		self.assertEqual(result.tzinfo, UTC)
 		# Chicago CDT is UTC-5 in June, so noon CDT = 17:00 UTC
 		self.assertEqual(result.hour, 17)
 
@@ -64,12 +64,12 @@ class TestToUtc(FrappeTestCase):
 		eastern = ZoneInfo("America/New_York")
 		dt = datetime(2025, 6, 15, 12, 0, 0, tzinfo=eastern)
 		result = to_utc(dt, MOCK_TZ)
-		self.assertEqual(result.tzinfo, timezone.utc)
+		self.assertEqual(result.tzinfo, UTC)
 		# EDT is UTC-4, so noon EDT = 16:00 UTC
 		self.assertEqual(result.hour, 16)
 
 	def test_utc_datetime_stays_utc(self):
-		dt = datetime(2025, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+		dt = datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC)
 		result = to_utc(dt, MOCK_TZ)
 		self.assertEqual(result.hour, 12)
 
@@ -95,7 +95,7 @@ class TestToUtc(FrappeTestCase):
 		dt = datetime(2025, 6, 15, 12, 0, 0)
 		result = to_utc(dt, None)
 		mock_frappe.db.get_single_value.assert_called_with("System Settings", "time_zone")
-		self.assertEqual(result.tzinfo, timezone.utc)
+		self.assertEqual(result.tzinfo, UTC)
 
 
 class TestToLocal(FrappeTestCase):
@@ -109,7 +109,7 @@ class TestToLocal(FrappeTestCase):
 		self.assertEqual(result.hour, 12)
 
 	def test_aware_utc_datetime(self):
-		dt = datetime(2025, 6, 15, 17, 0, 0, tzinfo=timezone.utc)
+		dt = datetime(2025, 6, 15, 17, 0, 0, tzinfo=UTC)
 		result = to_local(dt, MOCK_TZ)
 		self.assertEqual(result.hour, 12)
 
@@ -121,7 +121,7 @@ class TestToLocal(FrappeTestCase):
 	@patch("chronotally.chronotally.utility_datetime.frappe")
 	def test_none_server_tz_falls_back_to_db(self, mock_frappe):
 		mock_frappe.db.get_single_value.return_value = "UTC"
-		dt = datetime(2025, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+		dt = datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC)
 		result = to_local(dt, None)
 		mock_frappe.db.get_single_value.assert_called_with("System Settings", "time_zone")
 		self.assertEqual(result.hour, 12)

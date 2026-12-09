@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Blueway Consulting LLC.
 # Licensed under the LGPL-3.0 License. See LICENSE file for details.
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import frappe
@@ -61,7 +61,7 @@ def to_utc(dt, server_tz, use_end_of_day=False):
 
 	# Resolve server timezone safely each call (avoids module import-time DB access)
 	server_tz = ZoneInfo(server_tz or frappe.db.get_single_value("System Settings", "time_zone") or "UTC")
-	utc_tz = timezone.utc
+	utc_tz = UTC
 
 	if getattr(dt, "tzinfo", None) is None:
 		dt = dt.replace(tzinfo=server_tz)
@@ -99,7 +99,7 @@ def to_local(dt, server_tz, use_end_of_day=False):
 
 	if getattr(dt, "tzinfo", None) is None:
 		# Treat naive input as UTC before converting
-		dt = dt.replace(tzinfo=timezone.utc)
+		dt = dt.replace(tzinfo=UTC)
 	return dt.astimezone(server_tz)
 
 
