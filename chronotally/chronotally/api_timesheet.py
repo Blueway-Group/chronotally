@@ -284,12 +284,12 @@ def get_timesheet_list(
 	# value for one does not reset the other to its default.
 	try:
 		limit = int(limit)
-	except (ValueError, TypeError):
+	except ValueError, TypeError:
 		limit = 20
 
 	try:
 		start = int(start)
-	except (ValueError, TypeError):
+	except ValueError, TypeError:
 		start = 0
 
 	# Build filters
@@ -639,7 +639,7 @@ def create_invoice_from_billable_hours(
 	# Convert rate to float
 	try:
 		rate = float(rate)
-	except (ValueError, TypeError):
+	except ValueError, TypeError:
 		frappe.throw(_("Invalid rate value from timesheet"))
 
 	# Use the provided item code
