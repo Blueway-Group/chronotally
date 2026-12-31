@@ -6,7 +6,7 @@ Licensed under the LGPL-3.0 License. See LICENSE file for details.
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getTimesheetStats, getTimesheetStatusStats, getTimesheetList, updateRecord, deleteTimesheet, cancelTimesheet, getCurrentUserEmployee } from '@/utils/client/api'
-import { getWeekDates } from '@/utils/client/dates'
+import { getWeekDates, roundHours } from '@/utils/client/dates'
 import TimesheetCalendar from '../TimesheetCalendar.vue'
 import TimesheetsList from '../TimesheetsList.vue'
 import NewTimesheetModal from '../NewTimesheetModal.vue'
@@ -157,7 +157,7 @@ const filteredTimesheets = computed(() => {
 })
 
 const totalHoursThisWeek = computed(() => {
-  return weeklyStats.value.total_hours || 0
+  return roundHours(weeklyStats.value.total_hours)
 })
 
 // Helper function to get date range based on filter
@@ -774,7 +774,7 @@ onUnmounted(() => {
       <div class="card-body py-4">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-3">
-            <button class="btn btn-outline btn-primary gap-2" @click="openFiltersModal">
+            <button class="btn btn-outline btn-primary gap-2" @click="openFiltersModal" :disabled="viewMode === 'calendar'">
               <span class="material-symbols-rounded text-xl">
                 filter_alt
               </span>

@@ -6,9 +6,11 @@ Licensed under the LGPL-3.0 License. See LICENSE file for details.
 <script setup>
 import { ref, watch, computed } from 'vue'
 import { updateRecord, checkActivityBillable, getRecord } from '../utils/client/api'
-import { updateTimeLogRanges } from '../utils/client/dates'
+import { roundHours, updateTimeLogRanges } from '../utils/client/dates'
 import { getWorkflowTransitions, applyWorkflow } from '../utils/client/api/generic.api'
+import { useTimesheetTimer } from '../utils/client/useTimesheetTimer'
 import ComboBox from './ComboBox.vue'
+import TimesheetTimer from './TimesheetTimer.vue'
 import WorkflowActions from './WorkflowActions.vue'
 
 const props = defineProps({
@@ -29,6 +31,7 @@ const loading = ref(false)
 const isEditMode = ref(false)
 const editableTimesheet = ref(null)
 const isSubmitting = ref(false)
+const timerDate = ref(null) // Day added by the timer when today is outside the period
 
 // Workflow state
 const workflowTransitions = ref([])
@@ -101,8 +104,8 @@ const normalizeNumericField = (field) => {
   return parseFloat(field) || 0
 }
 
-// Computed property to get dates array from timesheet
-const dateRange = computed(() => {
+// Computed property to get the dates in the timesheet's period
+const periodDates = computed(() => {
   if (!editableTimesheet.value?.start_date || !editableTimesheet.value?.end_date) return []
   // Extract just the date part (YYYY-MM-DD) from the timestamp with timezone
   const startDateStr = editableTimesheet.value.start_date.split(' ')[0]
@@ -122,6 +125,20 @@ const dateRange = computed(() => {
   }
 
   return getDatesBetween(startDateStr, endDateStr)
+})
+
+// Dates to show: the timesheet's period, plus today if the timer needed it
+const dateRange = computed(() => {
+  if (!timerDate.value || periodDates.value.includes(timerDate.value)) return periodDates.value
+  return [...periodDates.value, timerDate.value].sort()
+})
+
+// Total hours: live while editing, otherwise the stored total
+const totalHours = computed(() => {
+  if (!isEditMode.value) return roundHours(editableTimesheet.value?.total_hours)
+  return roundHours((editableTimesheet.value?.time_logs || []).reduce(
+    (sum, log) => sum + (parseFloat(log.hours) || 0), 0
+  ))
 })
 
 // Computed property to organize time logs by date
@@ -146,7 +163,16 @@ const timeLogsByDate = computed(() => {
   return logsByDate
 })
 
+// Drop unsaved edits, including a running timer
+const discardChanges = () => {
+  resetTimer()
+  timerDate.value = null
+  editableTimesheet.value = props.timesheet ? JSON.parse(JSON.stringify(props.timesheet)) : null
+}
+
 const closeModal = () => {
+  if (!confirmDiscardTimer()) return
+  if (isEditMode.value) discardChanges()
   isEditMode.value = false
   emit('close')
 }
@@ -174,10 +200,16 @@ const getStatusColor = (status) => {
 
 const toggleEditMode = () => {
   if (canEdit.value) {
+    if (!confirmDiscardTimer()) return
     isEditMode.value = !isEditMode.value
-    if (!isEditMode.value) {
+    if (isEditMode.value) {
+      // Show rounded hours in the inputs; the stored from/to times are untouched
+      editableTimesheet.value.time_logs?.forEach(log => {
+        log.hours = roundHours(log.hours)
+      })
+    } else {
       // Reset to original data if canceling edit
-      editableTimesheet.value = JSON.parse(JSON.stringify(props.timesheet))
+      discardChanges()
     }
   }
 }
@@ -190,8 +222,10 @@ const updateTimeRange = (log, date) => {
     log.from_time = `${date} 00:00:00`
   }
 
-  // Get all logs for this specific date
-  const logsForDate = editableTimesheet.value.time_logs.filter(l => extractDate(l.from_time) === date)
+  // Get all logs for this specific date; the log being timed keeps its real times
+  const logsForDate = editableTimesheet.value.time_logs.filter(l =>
+    extractDate(l.from_time) === date && !(timerRunning.value && l === timerLog.value)
+  )
 
   // Find the index of this log within the date's logs
   const indexInDate = logsForDate.findIndex(l => l === log)
@@ -200,13 +234,14 @@ const updateTimeRange = (log, date) => {
   updateTimeLogRanges(logsForDate, log, indexInDate)
 }
 
-const saveTimesheet = async () => {
+// Update the timesheet; resolves to true when it was saved
+const updateTimesheet = async (logs) => {
   try {
     loading.value = true
 
     // Prepare the update payload with proper child table structure
     // Include the 'name' field for each child row so Frappe knows which row to update
-    editableTimesheet.value.time_logs = editableTimesheet.value.time_logs.map(log => ({
+    const timeLogs = logs.map(log => ({
       name: log.name,              // Required: unique identifier for the child row
       activity_type: log.activity_type,
       hours: log.hours,
@@ -219,18 +254,32 @@ const saveTimesheet = async () => {
       parenttype: 'Timesheet'      // Required: links to parent doctype
     }))
 
-    await updateRecord('Timesheet', editableTimesheet.value.name, editableTimesheet.value)
+    await updateRecord('Timesheet', editableTimesheet.value.name, {
+      ...editableTimesheet.value,
+      time_logs: timeLogs
+    })
     isEditMode.value = false
     emit('toast', { message: 'Timesheet updated successfully!', type: 'success' })
     emit('updated')
     emit('close')
+    return true
   } catch (error) {
     console.error('Error updating timesheet:', error)
     emit('toast', { message: 'Failed to update timesheet. Please try again.', type: 'error' })
+    return false
   } finally {
     loading.value = false
   }
 }
+
+// Rows added while editing that were never filled in
+const isBlankNewLog = (log) => !log.name && !log.activity_type &&
+  !(log.description || '').trim() && !(parseFloat(log.hours) > 0)
+
+// Skip the blank row left by a timer that could not start (missing fields)
+const saveTimesheet = () => updateTimesheet(
+  editableTimesheet.value.time_logs.filter(log => !(log === timerLog.value && isBlankNewLog(log)))
+)
 
 const handleEmployeeSelect = (employee) => {
   editableTimesheet.value.employee = employee.name
@@ -285,6 +334,40 @@ const addLog = (date) => {
 const deleteLog = (index) => {
   editableTimesheet.value.time_logs.splice(index, 1)
 }
+
+// The time log the timer will use: today's first log with no hours yet. When all of
+// today's logs are filled, a new one is added after them.
+const getTimerLogForDate = (date) => {
+  timerDate.value = date
+
+  const findUnfilled = () => editableTimesheet.value.time_logs.find(log =>
+    extractDate(log.from_time) === date && !(parseFloat(log.hours) > 0)
+  )
+  if (!findUnfilled()) addLog(date)
+  return findUnfilled()
+}
+
+// Update the timesheet with the completed timer log, dropping rows that were added
+// while editing but never filled in
+const saveTimesheetFromTimer = (timedLog) => updateTimesheet(
+  editableTimesheet.value.time_logs.filter(log => log === timedLog || !isBlankNewLog(log))
+)
+
+const {
+  timerRunning,
+  timerLog,
+  formattedTimerElapsed,
+  timerMissingLabels,
+  showTimerErrors,
+  isTimerFieldInvalid,
+  toggleTimer,
+  resetTimer,
+  confirmDiscardTimer
+} = useTimesheetTimer({
+  getProject: () => editableTimesheet.value?.parent_project,
+  getLogForDate: getTimerLogForDate,
+  save: saveTimesheetFromTimer
+})
 
 const submitTimesheet = async () => {
   try {
@@ -379,6 +462,8 @@ const handleWorkflowAction = async (action) => {
 // Watch for timesheet changes and load workflow transitions
 watch(() => props.timesheet, async (newTimesheet) => {
   if (newTimesheet) {
+    resetTimer()
+    timerDate.value = null
     editableTimesheet.value = JSON.parse(JSON.stringify(newTimesheet)) // Deep clone
     isEditMode.value = false // Reset edit mode when timesheet changes
 
@@ -392,12 +477,23 @@ watch(() => props.timesheet, async (newTimesheet) => {
 <template>
   <dialog :class="{ 'modal-open': show }" class="modal">
     <div class="modal-box w-11/12 max-w-4xl">
-      <div class="flex items-center justify-between mb-4">
+      <div class="flex items-start justify-between gap-4 mb-4">
         <h3 class="font-bold text-lg">
           {{ isEditMode ? 'Edit' : 'Timesheet Details' }} - {{ editableTimesheet?.id }}
         </h3>
-        <div class="badge badge-lg" :class="getStatusColor(editableTimesheet?.workflow_state || editableTimesheet?.status)">
-          {{ editableTimesheet?.workflow_state || editableTimesheet?.status }}
+        <div class="flex items-start gap-3">
+          <div class="badge badge-lg" :class="getStatusColor(editableTimesheet?.workflow_state || editableTimesheet?.status)">
+            {{ editableTimesheet?.workflow_state || editableTimesheet?.status }}
+          </div>
+          <TimesheetTimer
+            v-if="isEditMode"
+            :running="timerRunning"
+            :loading="loading"
+            :elapsed="formattedTimerElapsed"
+            :showErrors="showTimerErrors"
+            :missingLabels="timerMissingLabels"
+            @toggle="toggleTimer"
+          />
         </div>
       </div>
 
@@ -486,7 +582,7 @@ watch(() => props.timesheet, async (newTimesheet) => {
                       <div class="w-24">
                         <label class="label label-text text-xs">Hours</label>
                         <div class="input input-bordered input-sm flex items-center bg-base-300">
-                          {{ log.hours }}
+                          {{ roundHours(log.hours) }}
                         </div>
                       </div>
 
@@ -546,8 +642,9 @@ watch(() => props.timesheet, async (newTimesheet) => {
               </div>
 
             <div>
-              <label class="label" for="project">Project</label>
+              <label class="label" :class="{ 'text-error': isTimerFieldInvalid(null, 'project') }" for="project">Project</label>
               <ComboBox
+                :class="{ 'timer-field-error': isTimerFieldInvalid(null, 'project') }"
                 name="project"
                 docType="Project"
                 v-model="editableTimesheet.parent_project"
@@ -604,8 +701,9 @@ watch(() => props.timesheet, async (newTimesheet) => {
                     <div class="flex items-start gap-3">
                       <div class="flex-1 grid grid-cols-1 md:grid-cols-[2fr_auto_3fr] gap-3">
                         <div>
-                          <label class="label label-text text-xs" :for="`activity-${date}-${logIndex}`">Activity</label>
+                          <label class="label label-text text-xs" :class="{ 'text-error': isTimerFieldInvalid(log, 'activity') }" :for="`activity-${date}-${logIndex}`">Activity</label>
                           <ComboBox
+                            :class="{ 'timer-field-error': isTimerFieldInvalid(log, 'activity') }"
                             :name="`activity-${date}-${logIndex}`"
                             docType="Activity Type"
                             v-model="log.activity_type"
@@ -626,18 +724,21 @@ watch(() => props.timesheet, async (newTimesheet) => {
                             step="0.5"
                             min="0"
                             class="input input-bordered w-full"
+                            :disabled="timerRunning && log === timerLog"
                             @input="updateTimeRange(log, date)"
+                            @change="log.hours = roundHours(log.hours); updateTimeRange(log, date)"
                             required
                           />
                         </div>
 
                         <div>
-                          <label class="label label-text text-xs" :for="`description-${date}-${logIndex}`">Description</label>
+                          <label class="label label-text text-xs" :class="{ 'text-error': isTimerFieldInvalid(log, 'description') }" :for="`description-${date}-${logIndex}`">Description</label>
                           <input
                             :id="`description-${date}-${logIndex}`"
                             v-model="log.description"
                             type="text"
                             class="input input-bordered w-full"
+                            :class="{ 'input-error': isTimerFieldInvalid(log, 'description') }"
                             placeholder="Task description..."
                           />
                         </div>
@@ -646,6 +747,7 @@ watch(() => props.timesheet, async (newTimesheet) => {
                       <button
                         type="button"
                         class="btn btn-sm btn-square btn-error btn-outline mt-6"
+                        :disabled="timerRunning && log === timerLog"
                         @click="deleteLog(editableTimesheet.time_logs.indexOf(log))"
                         title="Delete this time log"
                       >
@@ -671,7 +773,7 @@ watch(() => props.timesheet, async (newTimesheet) => {
             <span class="material-symbols-rounded text-base mr-1">
               schedule
             </span>
-            <span class="hidden sm:inline">Total: </span>{{ editableTimesheet?.total_hours }} <span class="sm:hidden">h</span><span class="hidden sm:inline">hours</span>
+            <span class="hidden sm:inline">Total: </span>{{ totalHours }} <span class="sm:hidden">h</span><span class="hidden sm:inline">hours</span>
           </div>
         </div>
         <template v-if="!isEditMode">
@@ -724,9 +826,9 @@ watch(() => props.timesheet, async (newTimesheet) => {
             type="button"
             class="btn btn-primary"
             @click="saveTimesheet"
-            :disabled="loading"
+            :disabled="loading || timerRunning"
           >
-            <span v-if="loading" class="loading loading-spinner loading-sm"></span>
+            <span v-if="loading && !timerRunning" class="loading loading-spinner loading-sm"></span>
             Save Changes
           </button>
         </template>
@@ -737,3 +839,9 @@ watch(() => props.timesheet, async (newTimesheet) => {
     </form>
   </dialog>
 </template>
+
+<style scoped>
+.timer-field-error :deep(.input) {
+  border-color: var(--color-error);
+}
+</style>

@@ -20,6 +20,7 @@ import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
 import interactionPlugin from '@fullcalendar/interaction'
 import { getTimesheetSettings } from '../utils/client/api'
+import { roundHours } from '../utils/client/dates'
 
 // Props
 const props = defineProps({
@@ -102,7 +103,7 @@ const calendarEvents = computed(() => {
 
     return {
       id: timesheet.id,
-      title: `${timesheet.project_name || timesheet.project || 'No Project'} - ${timesheet.total_hours}h`,
+      title: `${timesheet.project_name || timesheet.project || 'No Project'} - ${roundHours(timesheet.total_hours)}h`,
       start: startDate,
       end: endDate,
       allDay: true,
@@ -215,7 +216,7 @@ function handleEventMouseEnter(mouseEnterInfo) {
     props.time_logs.forEach(log => {
       timeLogsHtml += `
         <div class="mt-1 text-xs">
-          <div>${escapeHtml(log.activity_type || 'No activity')} - ${escapeHtml(String(log.hours))}h</div>
+          <div>${escapeHtml(log.activity_type || 'No activity')} - ${escapeHtml(String(roundHours(log.hours)))}h</div>
           ${log.description ? `<div class="text-base-content/60">${escapeHtml(log.description)}</div>` : ''}
         </div>
       `
@@ -227,7 +228,7 @@ function handleEventMouseEnter(mouseEnterInfo) {
     <div class="font-semibold text-base-content">${escapeHtml(props.project_name || props.project || 'No Project')}</div>
     <div class="text-base-content/70 mt-1">
       <div>Employee: ${escapeHtml(props.employee_name || 'Unknown')}</div>
-      <div>Total Hours: ${escapeHtml(String(props.hours || 0))}h</div>
+      <div>Total Hours: ${escapeHtml(String(roundHours(props.hours)))}h</div>
       <div>Status: <span class="badge badge-sm ${getStatusBadgeClass(props.status)}">${escapeHtml(props.status || 'Unknown')}</span></div>
     </div>
     ${timeLogsHtml}
