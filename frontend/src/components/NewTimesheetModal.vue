@@ -4,12 +4,14 @@ Licensed under the LGPL-3.0 License. See LICENSE file for details.
 -->
 
 <script setup>
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, nextTick } from 'vue'
 import Draggable from 'vuedraggable'
 import { createTimesheet, getNewTimesheetData, checkActivityBillable, getRecord } from '../utils/client/api'
 import { validateTimeLogs } from '../utils/client/timeValidation'
 import ComboBox from './ComboBox.vue'
-import { updateTimeLogRanges } from '@/utils/client/dates'
+import TimesheetTimer from './TimesheetTimer.vue'
+import { roundHours, updateTimeLogRanges } from '@/utils/client/dates'
+import { useTimesheetTimer } from '@/utils/client/useTimesheetTimer'
 
 const props = defineProps({
   show: {
@@ -162,10 +164,10 @@ const getLogsForDate = (date) => {
 
 // Computed property for total hours
 const totalHours = computed(() => {
-  return newTimesheet.value.time_logs.reduce((sum, log) => {
+  return roundHours(newTimesheet.value.time_logs.reduce((sum, log) => {
     const hours = parseFloat(log.hours) || 0
     return sum + hours
-  }, 0)
+  }, 0))
 })
 
 // Watch for modal open to initialize data
@@ -344,7 +346,86 @@ const updateTimes = (log, date) => {
   updateTimeLogRanges(logsForDate, log, indexInDate)
 }
 
+// The time log the timer will use: today's first log with no hours yet. When all of
+// today's logs are filled, a new one is added after them.
+const getTimerLogForDate = async (date) => {
+  // The timer always tracks today, so make sure the date range includes it
+  if (!dateRange.value.includes(date)) {
+    if (dateRange.value.length === 0) {
+      startDate.value = date
+      endDate.value = date
+    } else if (date < startDate.value) {
+      startDate.value = date
+    } else {
+      endDate.value = date
+    }
+    await nextTick() // let the date-range watcher add an empty log for the new days
+  }
+
+  const findUnfilled = () => newTimesheet.value.time_logs.find(log =>
+    log.log_date === date && !(parseFloat(log.hours) > 0)
+  )
+  if (!findUnfilled()) addLog(date)
+  return findUnfilled()
+}
+
+const isBlankLog = (log) =>
+  !log.activity_type && !(log.description || '').trim() && !(parseFloat(log.hours) > 0)
+
+// Create the timesheet as Draft with the completed timer log, then refresh the page
+const createTimesheetFromTimer = async (timedLog) => {
+  try {
+    loading.value = true
+
+    // Drop untouched placeholder rows; the timed log always stays
+    const logs = newTimesheet.value.time_logs.filter(l => l === timedLog || !isBlankLog(l))
+
+    // Compute from/to times for the manually entered logs; the timed log keeps its real times
+    dateRange.value.forEach(date => {
+      const manualLogs = logs.filter(l => l.log_date === date && l !== timedLog)
+      if (manualLogs.length > 0) {
+        if (!manualLogs[0].from_time) manualLogs[0].from_time = `${date} 00:00:00`
+        updateTimeLogRanges(manualLogs, manualLogs[0], 0)
+      }
+    })
+
+    const errors = validateTimeLogs(logs)
+    if (errors.length > 0) {
+      showToast('Validation errors: ' + errors.join(', '), 'error')
+      return false
+    }
+
+    await createTimesheet({ ...newTimesheet.value, status: 'Draft', time_logs: logs })
+    window.location.reload()
+    return true
+  } catch (error) {
+    console.error('Error creating timesheet from timer:', error)
+    showToast('Failed to create timesheet. Please try again.', 'error')
+    return false
+  } finally {
+    loading.value = false
+  }
+}
+
+const {
+  timerRunning,
+  timerLog,
+  formattedTimerElapsed,
+  timerMissingLabels,
+  showTimerErrors,
+  isTimerFieldInvalid,
+  toggleTimer,
+  resetTimer,
+  confirmDiscardTimer
+} = useTimesheetTimer({
+  getProject: () => newTimesheet.value.project,
+  getLogForDate: getTimerLogForDate,
+  save: createTimesheetFromTimer
+})
+
 const closeModal = () => {
+  if (!confirmDiscardTimer()) return
+  resetTimer()
   // Reset form
   newTimesheet.value = {
     employee: '',
@@ -408,7 +489,18 @@ const createNewTimesheet = async () => {
 <template>
   <dialog :class="{ 'modal-open': show }" class="modal">
     <div class="modal-box w-11/12 max-w-4xl max-h-[90vh] overflow-y-auto">
-      <h3 class="font-bold text-lg mb-4">New Timesheet</h3>
+      <div class="flex items-start justify-between gap-4 mb-4">
+        <h3 class="font-bold text-lg">New Timesheet</h3>
+
+        <TimesheetTimer
+          :running="timerRunning"
+          :loading="loading"
+          :elapsed="formattedTimerElapsed"
+          :showErrors="showTimerErrors"
+          :missingLabels="timerMissingLabels"
+          @toggle="toggleTimer"
+        />
+      </div>
 
       <form @submit.prevent="createNewTimesheet" class="space-y-4">
         <!-- Timesheet Details Fieldset -->
@@ -464,8 +556,9 @@ const createNewTimesheet = async () => {
             </div>
 
           <div>
-            <label class="label" for="project">Project</label>
+            <label class="label" :class="{ 'text-error': isTimerFieldInvalid(null, 'project') }" for="project">Project</label>
             <ComboBox
+              :class="{ 'timer-field-error': isTimerFieldInvalid(null, 'project') }"
               name="project"
               docType="Project"
               v-model="newTimesheet.project"
@@ -523,6 +616,7 @@ const createNewTimesheet = async () => {
                   :group="dragGroup"
                   item-key="_dragId"
                   :animation="220"
+                  :disabled="timerRunning"
                   ghost-class="drag-ghost"
                   chosen-class="drag-chosen"
                   drag-class="drag-dragging"
@@ -537,8 +631,9 @@ const createNewTimesheet = async () => {
                       <div class="flex items-start gap-3">
                     <div class="flex-1 grid grid-cols-1 md:grid-cols-[2fr_auto_3fr] gap-3">
                       <div>
-                        <label class="label label-text text-xs" :for="`activity-${date}-${logIndex}`">Activity</label>
+                        <label class="label label-text text-xs" :class="{ 'text-error': isTimerFieldInvalid(log, 'activity') }" :for="`activity-${date}-${logIndex}`">Activity</label>
                         <ComboBox
+                          :class="{ 'timer-field-error': isTimerFieldInvalid(log, 'activity') }"
                           :name="`activity-${date}-${logIndex}`"
                           docType="Activity Type"
                           v-model="log.activity_type"
@@ -556,21 +651,24 @@ const createNewTimesheet = async () => {
                           :id="`hours-${date}-${logIndex}`"
                           v-model="log.hours"
                           type="number"
-                          step="0.5"
+                          step="any"
                           min="0"
                           class="input input-bordered w-full"
+                          :disabled="timerRunning && log === timerLog"
                           @input="updateTimes(log, date)"
+                          @change="log.hours = roundHours(log.hours); updateTimes(log, date)"
                           required
                         />
                       </div>
 
                       <div>
-                        <label class="label label-text text-xs" :for="`description-${date}-${logIndex}`">Description</label>
+                        <label class="label label-text text-xs" :class="{ 'text-error': isTimerFieldInvalid(log, 'description') }" :for="`description-${date}-${logIndex}`">Description</label>
                         <input
                           :id="`description-${date}-${logIndex}`"
                           v-model="log.description"
                           type="text"
                           class="input input-bordered w-full"
+                          :class="{ 'input-error': isTimerFieldInvalid(log, 'description') }"
                           placeholder="Task description..."
                         />
                       </div>
@@ -579,6 +677,7 @@ const createNewTimesheet = async () => {
                     <button
                       type="button"
                       class="btn btn-sm btn-square btn-error btn-outline mt-6"
+                      :disabled="timerRunning && log === timerLog"
                       @click="deleteLog(log)"
                       title="Delete this time log"
                     >
@@ -605,14 +704,14 @@ const createNewTimesheet = async () => {
               <span class="material-symbols-rounded text-base mr-1">
                 schedule
               </span>
-              <span class="hidden sm:inline">Total: </span>{{ totalHours.toFixed(1) }} <span class="hidden sm:inline">hours</span> <div class="inline sm:hidden">h</div>
+              <span class="hidden sm:inline">Total: </span>{{ totalHours }} <span class="hidden sm:inline">hours</span> <div class="inline sm:hidden">h</div>
             </div>
           </div>
           <button type="button" class="btn" @click="closeModal">Cancel</button>
           <button
             type="submit"
             class="btn btn-primary"
-            :disabled="loading"
+            :disabled="loading || timerRunning"
           >
             <span v-if="loading" class="loading loading-spinner loading-sm"></span>
             Create Timesheet
@@ -627,6 +726,10 @@ const createNewTimesheet = async () => {
 </template>
 
 <style scoped>
+.timer-field-error :deep(.input) {
+  border-color: var(--color-error);
+}
+
 .draggable-item {
   transition: transform 220ms ease, opacity 220ms ease, box-shadow 220ms ease;
 }

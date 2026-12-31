@@ -7,6 +7,7 @@ Licensed under the LGPL-3.0 License. See LICENSE file for details.
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { updateRecord, amendTimesheet } from '@/utils/client/api'
 import { getWorkflowTransitions, applyWorkflow } from '@/utils/client/api/generic.api'
+import { roundHours } from '@/utils/client/dates'
 import Toast from './Toast.vue'
 import WorkflowActions from './WorkflowActions.vue'
 
@@ -582,7 +583,7 @@ onUnmounted(() => {
 
               <!-- Hours Display -->
               <div class="flex flex-col items-center justify-center min-w-20">
-                <div class="text-3xl font-bold text-primary">{{ timesheet.total_hours }}</div>
+                <div class="text-3xl font-bold text-primary">{{ roundHours(timesheet.total_hours) }}</div>
                 <div class="text-xs text-base-content/60 uppercase tracking-wide">Hours</div>
               </div>
 

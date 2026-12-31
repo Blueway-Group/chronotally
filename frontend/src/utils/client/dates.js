@@ -126,6 +126,14 @@ export function parseISOToLocalDate(isoString) {
 }
 
 /**
+ * @param {number|string} hours - The decimal hours value
+ * @returns {number} The rounded hours
+ */
+export function roundHours(hours) {
+  return Math.round((parseFloat(hours) || 0) * 1000) / 1000
+}
+
+/**
  * Calculates hours, minutes, and seconds from a decimal hours value.
  * For example: 1.5 hours = 1 hour, 30 minutes, 0 seconds
  * @param {number} decimalHours - The decimal hours value (e.g., 1.5, 2.25)
